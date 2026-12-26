@@ -1,32 +1,67 @@
 # denops-markdown2html
 
-This plugin converts markdown files to HTML and yanks them to the clipboard.
-It uses denops.vim.
+This Neovim plugin converts Markdown buffers (or selected line ranges) to HTML and yanks them to the clipboard.
+Implemented in pure Lua with zero external dependencies (no Deno or `denops.vim` required).
 
-## install && usage.
+## Requirements
 
-### requirements
+- Neovim >= 0.10
 
--   [denops.vim](https://github.com/vim-denops/denops.vim)
--   [Deno](https://deno.land/)
+## Installation
 
-### Install with vim-plug
+### lazy.nvim
 
-    Plug 'vim-denops/denops.vim'
-    Plug 'ArcCosine/denops-markdown2html'
+```lua
+{
+  "ArcCosine/denops-markdown2html",
+  cmd = "DenopsMarkdown2Html",
+  opts = {
+    register = "+",
+    notify = true,
+  },
+}
+```
 
-### Install with dein.vim
+### vim-plug
 
-    call dein#add('vim-denops/denops.vim')
-    call dein#add('ArcCosine/denops-markdown2html')
+```vim
+Plug 'ArcCosine/denops-markdown2html'
+```
 
-### Clipboad
+### dein.vim
 
-    set clipboard+=unnamed
+```vim
+call dein#add('ArcCosine/denops-markdown2html')
+```
 
-### Commands
+## Configuration (Optional)
 
-    :DenopsMarkdown2Html
+```lua
+require("markdown2html").setup({
+  register = "+", -- target register for converted HTML
+  notify = true,  -- show notification after copying
+})
+```
+
+## Usage
+
+Convert the entire current buffer and copy HTML to the clipboard:
+
+```vim
+:DenopsMarkdown2Html
+```
+
+Convert a selected range (e.g. Visual mode `'<,'>` or line numbers):
+
+```vim
+:'<,'>DenopsMarkdown2Html
+```
+
+## Testing
+
+```bash
+nvim --headless -u NONE -n -i NONE -c "set rtp+=." -c "luafile tests/run_tests.lua" -c "qa!"
+```
 
 ## License
 
