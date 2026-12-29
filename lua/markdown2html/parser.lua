@@ -39,10 +39,61 @@ local function restore(text, store)
   end))
 end
 
+local BLOCK_HTML_TAGS = {
+  address = true, article = true, aside = true, audio = true, base = true,
+  basefont = true, blockquote = true, body = true, canvas = true, caption = true,
+  center = true, col = true, colgroup = true, dd = true, details = true,
+  dialog = true, dir = true, div = true, dl = true, dt = true,
+  fieldset = true, figcaption = true, figure = true, footer = true, form = true,
+  frame = true, frameset = true, h1 = true, h2 = true, h3 = true,
+  h4 = true, h5 = true, h6 = true, head = true, header = true,
+  hr = true, html = true, iframe = true, legend = true, li = true,
+  link = true, main = true, menu = true, menuitem = true, nav = true,
+  noframes = true, noscript = true, ol = true, optgroup = true, option = true,
+  p = true, param = true, pre = true, script = true, search = true,
+  section = true, style = true, summary = true, svg = true, table = true,
+  tbody = true, td = true, template = true, textarea = true, tfoot = true,
+  th = true, thead = true, title = true, tr = true, track = true,
+  ul = true, video = true,
+}
+
+local RAW_CONTENT_TAGS = {
+  pre = true,
+  script = true,
+  style = true,
+  textarea = true,
+}
+
+--- Check if a line starts a block-level HTML element.
+---@param line string
+---@return "comment"|"raw"|"block"|nil kind
+---@return string|nil tag_name
+local function match_html_block(line)
+  if line:match("^%s*<!%-%-") then
+    return "comment", nil
+  end
+  if line:match("^%s*<!DOCTYPE") or line:match("^%s*<!doctype") or line:match("^%s*<%?") then
+    return "block", nil
+  end
+  local tag = line:match("^%s*</?([%a][%w%-]*)[%s/>]") or line:match("^%s*</?([%a][%w%-]*)$")
+  if tag then
+    local lower = tag:lower()
+    if RAW_CONTENT_TAGS[lower] and not line:match("^%s*</") then
+      return "raw", lower
+    end
+    if BLOCK_HTML_TAGS[lower] then
+      return "block", lower
+    end
+  end
+  return nil, nil
+end
+
 --- Parse inline markdown elements into HTML.
 ---@param text string
+---@param opts? { raw_html?: boolean }
 ---@return string
-function M.parse_inline(text)
+function M.parse_inline(text, opts)
+  local raw_html = not opts or opts.raw_html ~= false
   local store = {}
 
   -- 1. Protect inline code spans (`...` or ``...``)
@@ -65,7 +116,25 @@ function M.parse_inline(text)
     return protect(store, string.format('<a href="mailto:%s">%s</a>', safe_email, safe_email))
   end)
 
-  -- 4. Escape remaining raw HTML characters
+  -- 4. Protect raw HTML tags, comments, and entities when raw_html is enabled;
+  --    otherwise escape remaining raw HTML characters.
+  if raw_html then
+    text = text:gsub("(<!%-%-.-%-%->)", function(comment)
+      return protect(store, comment)
+    end)
+    text = text:gsub("(<[/%a!?][^<>]*>)", function(tag)
+      return protect(store, tag)
+    end)
+    text = text:gsub("(&%a[%w]*;)", function(ent)
+      return protect(store, ent)
+    end)
+    text = text:gsub("(&#%d+;)", function(ent)
+      return protect(store, ent)
+    end)
+    text = text:gsub("(&#[xX]%x+;)", function(ent)
+      return protect(store, ent)
+    end)
+  end
   text = escape_html(text)
 
   -- 5. Images: ![alt](url "title") or ![alt](url)
@@ -238,9 +307,10 @@ end
 ---@param tag "th"|"td"
 ---@param text string
 ---@param align string|nil
+---@param opts? { raw_html?: boolean }
 ---@return string
-local function format_table_cell(tag, text, align)
-  local content = M.parse_inline(text)
+local function format_table_cell(tag, text, align, opts)
+  local content = M.parse_inline(text, opts)
   if align and align ~= "" then
     return string.format('<%s align="%s">%s</%s>', tag, align, content, tag)
   end
@@ -249,30 +319,37 @@ end
 
 --- Format a list item, supporting GFM task list checkboxes.
 ---@param text string
+---@param opts? { raw_html?: boolean }
 ---@return string
-local function format_list_item(text)
+local function format_list_item(text, opts)
   local check, rest = text:match("^%[([xX ])%]%s+(.*)$")
   if check then
     local checked_attr = (check:lower() == "x") and " checked" or ""
     return string.format(
       '<li><input type="checkbox" disabled%s> %s</li>',
       checked_attr,
-      M.parse_inline(rest)
+      M.parse_inline(rest, opts)
     )
   end
-  return string.format("<li>%s</li>", M.parse_inline(text))
+  return string.format("<li>%s</li>", M.parse_inline(text, opts))
 end
 
 --- Parse a sequence of lines into HTML block elements.
 ---@param lines string[]
+---@param opts? { raw_html?: boolean }
 ---@return string[]
-local function parse_blocks(lines)
+local function parse_blocks(lines, opts)
+  local raw_html = not opts or opts.raw_html ~= false
   local out = {}
   local i = 1
   local n = #lines
 
   while i <= n do
     local line = lines[i]
+    local html_kind, html_tag = nil, nil
+    if raw_html then
+      html_kind, html_tag = match_html_block(line)
+    end
 
     -- 1. Blank line
     if is_blank(line) then
@@ -304,18 +381,48 @@ local function parse_blocks(lines)
         table.insert(out, string.format("<pre><code>%s</code></pre>", code_html))
       end
 
-    -- 3. ATX Heading
+    -- 3. Raw HTML block
+    elseif html_kind then
+      local html_lines = {}
+      if html_kind == "comment" then
+        while i <= n do
+          table.insert(html_lines, lines[i])
+          local found_end = lines[i]:find("-->", 1, true)
+          i = i + 1
+          if found_end then
+            break
+          end
+        end
+      elseif html_kind == "raw" then
+        local close_pat = "</" .. html_tag .. "%s*>"
+        while i <= n do
+          table.insert(html_lines, lines[i])
+          local found_end = lines[i]:lower():find(close_pat)
+          i = i + 1
+          if found_end then
+            break
+          end
+        end
+      else
+        while i <= n and not is_blank(lines[i]) do
+          table.insert(html_lines, lines[i])
+          i = i + 1
+        end
+      end
+      table.insert(out, table.concat(html_lines, "\n"))
+
+    -- 4. ATX Heading
     elseif match_heading(line) then
       local level, content = match_heading(line)
-      table.insert(out, string.format("<h%d>%s</h%d>", level, M.parse_inline(content), level))
+      table.insert(out, string.format("<h%d>%s</h%d>", level, M.parse_inline(content, opts), level))
       i = i + 1
 
-    -- 4. Horizontal Rule
+    -- 5. Horizontal Rule
     elseif is_hr(line) then
       table.insert(out, "<hr>")
       i = i + 1
 
-    -- 5. Blockquote
+    -- 6. Blockquote
     elseif line:match("^%s*>") then
       local quote_lines = {}
       while i <= n and lines[i]:match("^%s*>") do
@@ -323,16 +430,16 @@ local function parse_blocks(lines)
         table.insert(quote_lines, stripped)
         i = i + 1
       end
-      local inner = table.concat(parse_blocks(quote_lines), "\n")
+      local inner = table.concat(parse_blocks(quote_lines, opts), "\n")
       table.insert(out, string.format("<blockquote>\n%s\n</blockquote>", inner))
 
-    -- 6. GFM Table
+    -- 7. GFM Table
     elseif line:find("|", 1, true) and i + 1 <= n and parse_table_alignments(lines[i + 1]) then
       local headers = split_table_row(line)
       local alignments = parse_table_alignments(lines[i + 1])
       local thead_cells = {}
       for col = 1, #headers do
-        table.insert(thead_cells, format_table_cell("th", headers[col], alignments[col]))
+        table.insert(thead_cells, format_table_cell("th", headers[col], alignments[col], opts))
       end
       local tbl = {
         "<table>",
@@ -346,7 +453,7 @@ local function parse_blocks(lines)
         local row_cells = split_table_row(lines[i])
         local td_cells = {}
         for col = 1, #headers do
-          table.insert(td_cells, format_table_cell("td", row_cells[col] or "", alignments[col]))
+          table.insert(td_cells, format_table_cell("td", row_cells[col] or "", alignments[col], opts))
         end
         table.insert(tbl, "<tr>" .. table.concat(td_cells) .. "</tr>")
         i = i + 1
@@ -355,7 +462,7 @@ local function parse_blocks(lines)
       table.insert(tbl, "</table>")
       table.insert(out, table.concat(tbl, "\n"))
 
-    -- 7. List (supports nesting via indentation)
+    -- 8. List (supports nesting via indentation)
     elseif match_list_item(line) then
       local base_indent, kind, _ = match_list_item(line)
       local list_lines = { string.format("<%s>", kind) }
@@ -384,11 +491,11 @@ local function parse_blocks(lines)
             end
           end
           if #sub_lines > 0 then
-            local sub_html = table.concat(parse_blocks(sub_lines), "\n")
-            local item_inner = format_list_item(content):gsub("</li>$", "\n" .. sub_html .. "\n</li>")
+            local sub_html = table.concat(parse_blocks(sub_lines, opts), "\n")
+            local item_inner = format_list_item(content, opts):gsub("</li>$", "\n" .. sub_html .. "\n</li>")
             table.insert(list_lines, item_inner)
           else
-            table.insert(list_lines, format_list_item(content))
+            table.insert(list_lines, format_list_item(content, opts))
           end
         else
           -- Indented further at start; delegate to sub-block
@@ -402,20 +509,21 @@ local function parse_blocks(lines)
               break
             end
           end
-          table.insert(list_lines, table.concat(parse_blocks(sub_lines), "\n"))
+          table.insert(list_lines, table.concat(parse_blocks(sub_lines, opts), "\n"))
         end
       end
 
       table.insert(list_lines, string.format("</%s>", kind))
       table.insert(out, table.concat(list_lines, "\n"))
 
-    -- 8. Paragraph
+    -- 9. Paragraph
     else
       local para_lines = {}
       while i <= n do
         local cur = lines[i]
         if is_blank(cur)
           or match_fence(cur)
+          or (raw_html and match_html_block(cur))
           or match_heading(cur)
           or is_hr(cur)
           or cur:match("^%s*>")
@@ -428,7 +536,7 @@ local function parse_blocks(lines)
         i = i + 1
       end
       local raw_para = table.concat(para_lines, "\n")
-      table.insert(out, string.format("<p>%s</p>", M.parse_inline(raw_para)))
+      table.insert(out, string.format("<p>%s</p>", M.parse_inline(raw_para, opts)))
     end
   end
 
@@ -437,8 +545,9 @@ end
 
 --- Convert a Markdown string into an HTML string.
 ---@param markdown string
+---@param opts? { raw_html?: boolean }
 ---@return string
-function M.to_html(markdown)
+function M.to_html(markdown, opts)
   if not markdown or markdown == "" then
     return ""
   end
@@ -454,7 +563,7 @@ function M.to_html(markdown)
     table.remove(lines)
   end
 
-  local blocks = parse_blocks(lines)
+  local blocks = parse_blocks(lines, opts)
   if #blocks == 0 then
     return ""
   end

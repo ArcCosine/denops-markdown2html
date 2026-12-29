@@ -90,6 +90,41 @@ vim.api.nvim_buf_set_lines(0, 0, -1, false, { "# Skip", "## Keep", "Line" })
 vim.cmd("2,3DenopsMarkdown2Html")
 assert_eq("range command", vim.fn.getreg('"'), "<h2>Keep</h2>\n<p>Line</p>\n")
 
+-- 12. Raw HTML passthrough (default: raw_html = true)
+assert_eq(
+  "inline raw html",
+  parser.to_html('Hello <span class="my_class">**world**</span><br> &nbsp; 1 < 2'),
+  '<p>Hello <span class="my_class"><strong>world</strong></span><br> &nbsp; 1 &lt; 2</p>\n'
+)
+
+assert_eq(
+  "html block and comment",
+  parser.to_html('<div class="note_box">\n  <p>*keep*</p>\n</div>\n\n<!-- multi\nline -->\n\nAfter'),
+  '<div class="note_box">\n  <p>*keep*</p>\n</div>\n<!-- multi\nline -->\n<p>After</p>\n'
+)
+
+assert_eq(
+  "raw script block",
+  parser.to_html("<script>\nconst x = 1 < 2;\n</script>"),
+  "<script>\nconst x = 1 < 2;\n</script>\n"
+)
+
+-- 13. Escaping raw HTML when raw_html = false
+assert_eq(
+  "raw_html false in parser",
+  parser.to_html('<div class="a">hi</div>', { raw_html = false }),
+  "<p>&lt;div class=&quot;a&quot;&gt;hi&lt;/div&gt;</p>\n"
+)
+
+m2h.setup({ register = '"', notify = false, raw_html = false })
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "<span>test</span>" })
+vim.cmd("DenopsMarkdown2Html")
+assert_eq("raw_html false via setup", vim.fn.getreg('"'), "<p>&lt;span&gt;test&lt;/span&gt;</p>\n")
+
+m2h.setup({ raw_html = true })
+vim.cmd("DenopsMarkdown2Html")
+assert_eq("raw_html true via setup", vim.fn.getreg('"'), "<p><span>test</span></p>\n")
+
 print(string.format("Tests finished: %d passed, %d failed", passed, failed))
 if failed > 0 then
   vim.cmd("cquit 1")

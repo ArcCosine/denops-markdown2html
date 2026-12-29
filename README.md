@@ -18,6 +18,7 @@ Implemented in pure Lua with zero external dependencies (no Deno or `denops.vim`
   opts = {
     register = "+",
     notify = true,
+    raw_html = true,
   },
 }
 ```
@@ -40,6 +41,7 @@ call dein#add('ArcCosine/denops-markdown2html')
 require("markdown2html").setup({
   register = "+", -- target register for converted HTML
   notify = true,  -- show notification after copying
+  raw_html = true, -- keep HTML inside Markdown as-is (set false to escape)
 })
 ```
 
